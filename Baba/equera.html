@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<!-- =============================================================
+     EQUERA — Equera.html (Saudi Arabia clinic)
+     Two-branch physical therapy booking page.
+
+     HOW THE WHATSAPP NOTIFICATION WORKS:
+       When a booking is submitted, this page calls /api/book (one
+       shared backend endpoint for both fizik.html and Equera.html —
+       see api/book.js) tagged with clinic: "equera", so the backend
+       knows to look up the branch's number in the Equera branch list.
+       See the "WHATSAPP NOTIFICATION" section near the bottom of
+       the <script> for the part that does this.
+     ============================================================= -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Equera Physio — Book an appointment</title>
+<link rel="stylesheet" href="equera-styles.css">
+</head>
+<body>
+<div class="app">
+
+  <!-- Header: title + logo (logo file must sit next to this HTML file) -->
+  <div class="masthead">
+    <div class="title-block">
+      <h1>Book an appointment</h1>
+      <p>PHYSIO</p>
+    </div>
+    <img src="equera.jpeg" alt="Equera Physio logo">
+  </div>
+  <div class="divider"></div>
+
+  <!-- The booking flow (branch → day/time → details → confirmation)
+       is rendered entirely by the JavaScript below into this div. -->
+  <div id="app-root"></div>
+
+</div>
+
+<script>
+/* =========================================================================
+   DATA — edit this section to configure the page. Nothing below the
+   "APP LOGIC" comment needs to change for normal use.
+   ========================================================================= */
+
+/* Equera has two branches (ids "b1" and "b2"). Change the days each
+   one is available on if needed — both default to every day. */
+const BRANCH_DAYS = {
+  b1: ['Saturday','Sunday','Monday','Tuesday','Wednesday','Thursday'],
+  b2: ['Saturday','Sunday','Monday','Tuesday','Wednesday','Thursday'],
+};
+
+/* Short hint line shown under each branch card. */
+const BRANCH_HINT = {
+  b1: 'Available every day',
+  b2: 'Available every day',
+};
+
+const ALL_DAYS = ['Saturday','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday'];
+
+const branchNames = {
+  b1: 'Al Tababba Medical Center',   // ← Branch 1 name
+  b2: 'Equera Aura Gym Branch',   // ← Branch 2 name
+};
+const branchLocations = {
+  b1: 'https://maps.app.goo.gl/xueSYmUu1Aqa4Qye9',   // ← Branch 1 Google Maps link
+  b2: 'https://maps.app.goo.gl/tpa4Zxc2fonqhXQBA',   // ← Branch 2 Google Maps link
+};
+/* --------------------------------------------------------------- */
+
+/* Appointment slots, hourly, 4:00 PM through 9:00 PM.
+   Change `START_HOUR` / `END_HOUR` (24h clock) to adjust the range. */
+const START_HOUR = 13; // 4 PM
+const END_HOUR   = 21; // 9 PM
+function buildTimes(){
+  const out = [];
+  for(let h = START_HOUR; h <= END_HOUR; h++){
+    const hour12 = h > 12 ? h - 12 : h;
+    out.push(`${hour12}:00 PM`);
+  }
+  return out;
+}
+const TIMES = buildTimes();
+
+/* =========================================================================
+   APP LOGIC — booking flow state machine + rendering.
+   ========================================================================= */
+
+/* Current step: 0 = pick branch, 1 = pick day/time, 2 = patient details,
+   3 = confirmation. */
+let state = {
+  step:0,
+  branch:null,
+  day:null,
+  time:null,
+  name:'',
+  phone:'',
+  notes:'',
+};
+
+function setState(patch){
+  state = {...state, ...patch};
+  render();
+}
+
+/* Returns true if a string looks like a usable web link. */
+function isUrl(v){
+  return /^https?:\/\//i.test((v||'').trim());
+}
+
+function render(){
+  const root = document.getElementById('app-root');
+  root.innerHTML = `
+    <div class="step ${state.step===0?'active':''}">${renderBranchStep()}</div>
+    <div class="step ${state.step===1?'active':''}">${renderDayTimeStep()}</div>
+    <div class="step ${state.step===2?'active':''}">${renderFormStep()}</div>
+    <div class="step ${state.step===3?'active':''}">${renderConfirmStep()}</div>
+  `;
+  attachHandlers();
+}
+
+/* Step 0: branch selection. Name/location are shown as plain text
+   (read-only) — visitors pick the branch by clicking the card, they
+   cannot type into it. */
+function renderBranchStep(){
+  return `
+  <div class="card">
+    <p class="section-label">Branches</p>
+    <div class="branch-grid">
+      ${Object.keys(BRANCH_DAYS).map(id => {
+        const name = branchNames[id];
+        const loc  = branchLocations[id];
+        return `
+        <div class="branch ${state.branch===id?'selected':''}" data-action="branch" data-id="${id}">
+          <span class="branch-name ${name?'':'empty'}">${name || 'Branch name'}</span>
+          <div class="location-row">
+            ${isUrl(loc) ? `
+            <a class="branch-location" href="${loc}" target="_blank" rel="noopener"
+               title="Open location" data-map-link>${loc}</a>
+            ` : `
+            <span class="branch-location empty">${loc || 'Location not set'}</span>
+            `}
+            <a class="map-open ${isUrl(loc)?'':'disabled'}"
+               href="${isUrl(loc)?loc:'#'}"
+               target="_blank" rel="noopener" title="Open location"
+               data-map-link>↗</a>
+          </div>
+          <div class="branch-days-hint">${BRANCH_HINT[id]}</div>
+        </div>`;
+      }).join('')}
+    </div>
+  </div>
+  <div class="row-actions">
+    <span></span>
+    <button data-action="to-daytime" ${!state.branch?'disabled':''}>Continue</button>
+  </div>
+  `;
+}
+
+/* Step 1: day then time. Only the days configured for the branch are
+   clickable — the rest render locked. */
+function renderDayTimeStep(){
+  if(!state.branch) return '';
+  const openDays = BRANCH_DAYS[state.branch];
+  return `
+  <div class="card">
+    <p class="section-label">Pick a day</p>
+    <div class="day-grid">
+      ${ALL_DAYS.map(d => {
+        const available = openDays.includes(d);
+        return `<div class="pill ${state.day===d?'selected':''} ${available?'':'locked'}"
+                  ${available?`data-action="day" data-id="${d}"`:''}>${d}</div>`;
+      }).join('')}
+    </div>
+  </div>
+  ${state.day ? `
+  <div class="card">
+    <p class="section-label">Pick a time</p>
+    <div class="time-grid">
+      ${TIMES.map(t => `
+        <div class="pill ${state.time===t?'selected':''}" data-action="time" data-id="${t}">${t}</div>
+      `).join('')}
+    </div>
+  </div>
+  ` : ''}
+  <div class="row-actions">
+    <button class="ghost" data-action="back">Back</button>
+    <button data-action="to-form" ${!state.time?'disabled':''}>Continue</button>
+  </div>
+  `;
+}
+
+/* Step 2: patient details form. */
+function renderFormStep(){
+  return `
+  <div class="card">
+    <p class="section-label">Your details</p>
+    <div class="field">
+      <label for="f-name">Full name</label>
+      <input type="text" id="f-name" value="${state.name}" placeholder="e.g. Mona Adel">
+      <div class="err" id="err-name">Enter your full name.</div>
+    </div>
+    <div class="field">
+      <label for="f-phone">Phone number</label>
+      <input type="tel" id="f-phone" value="${state.phone}" placeholder="e.g. 010 1234 5678">
+      <div class="err" id="err-phone">Enter a valid phone number.</div>
+    </div>
+    <div class="field">
+      <label for="f-notes">Reason for visit (optional)</label>
+      <textarea id="f-notes" placeholder="e.g. Lower back pain follow-up">${state.notes}</textarea>
+    </div>
+  </div>
+  <div class="row-actions">
+    <button class="ghost" data-action="back">Back</button>
+    <button data-action="submit-form">Review booking</button>
+  </div>
+  `;
+}
+
+/* Step 3: summary + bilingual "not confirmed until called" notice. */
+function renderConfirmStep(){
+  if(!state.branch) return '';
+  const bname = branchNames[state.branch] || '(branch name not set)';
+  const bloc  = branchLocations[state.branch] || '';
+  const locCell = isUrl(bloc)
+    ? `<a href="${bloc}" target="_blank" rel="noopener">Open on map ↗</a>`
+    : (bloc || '(location not set)');
+
+  return `
+  <div class="card">
+    <span class="badge-lime">Booking submitted</span>
+    <div class="summary-row"><span class="k">Branch</span><span class="v">${bname}</span></div>
+    <div class="summary-row"><span class="k">Location</span><span class="v">${locCell}</span></div>
+    <div class="summary-row"><span class="k">Day</span><span class="v">${state.day}</span></div>
+    <div class="summary-row"><span class="k">Time</span><span class="v">${state.time}</span></div>
+    <div class="summary-row"><span class="k">Name</span><span class="v">${state.name}</span></div>
+    <div class="summary-row"><span class="k">Phone</span><span class="v">${state.phone}</span></div>
+    ${state.notes ? `<div class="summary-row"><span class="k">Reason</span><span class="v">${state.notes}</span></div>` : ''}
+  </div>
+
+  <!-- Formal bilingual notice: booking is provisional until the branch calls to confirm -->
+  <div class="notice">
+    <p class="ar">
+      يُرجى العلم أن هذا الحجز مبدئي وغير نهائي، ولن يُعتبر مؤكدًا إلا بعد تواصل الفرع معكم
+      هاتفيًا لتأكيد الموعد. نشكر لكم تفهمكم.
+    </p>
+    <p class="en">
+      Please note that this booking is preliminary and will only be considered confirmed
+      once the branch has contacted you by phone to verify the appointment. Thank you for
+      your understanding.
+    </p>
+  </div>
+
+  <div class="row-actions">
+    <button class="ghost" data-action="restart">Book another</button>
+    <span></span>
+  </div>
+  `;
+}
+
+/* =========================================================================
+   WHATSAPP NOTIFICATION
+   Sends the finished booking to /api/book (shared by both clinics),
+   tagged with clinic: "equera" so the backend forwards it to the right
+   Equera branch's WhatsApp number via CallMeBot. See api/book.js.
+
+   This call is "fire and forget": if it fails (e.g. the backend isn't
+   deployed yet), the booking still completes and the confirmation
+   screen still shows — the visitor is never blocked by it.
+   ========================================================================= */
+async function notifyBranchOnWhatsApp(booking){
+  try{
+    await fetch('/api/book', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clinic: 'equera', ...booking }),
+    });
+  }catch(err){
+    // Swallow errors here on purpose — a failed notification should never
+    // stop the visitor from seeing their booking confirmation.
+    console.error('Could not notify branch via WhatsApp:', err);
+  }
+}
+
+/* Wires up click handlers after every render (the DOM is rebuilt each time). */
+function attachHandlers(){
+  // Prevent the "open map" link from also selecting the branch card.
+  document.querySelectorAll('[data-map-link]').forEach(el=>{
+    el.addEventListener('click', e=> e.stopPropagation());
+  });
+
+  document.querySelectorAll('[data-action="branch"]').forEach(el=>{
+    el.addEventListener('click',()=> setState({branch:el.dataset.id, day:null, time:null}));
+  });
+  const toDaytime = document.querySelector('[data-action="to-daytime"]');
+  if(toDaytime) toDaytime.addEventListener('click',()=> setState({step:1}));
+
+  document.querySelectorAll('[data-action="day"]').forEach(el=>{
+    el.addEventListener('click',()=> setState({day:el.dataset.id, time:null}));
+  });
+  document.querySelectorAll('[data-action="time"]').forEach(el=>{
+    el.addEventListener('click',()=> setState({time:el.dataset.id}));
+  });
+  const toForm = document.querySelector('[data-action="to-form"]');
+  if(toForm) toForm.addEventListener('click',()=> setState({step:2}));
+
+  const backBtn = document.querySelector('[data-action="back"]');
+  if(backBtn) backBtn.addEventListener('click',()=> setState({step:Math.max(0,state.step-1)}));
+
+  const submitForm = document.querySelector('[data-action="submit-form"]');
+  if(submitForm) submitForm.addEventListener('click',()=>{
+    const nameEl = document.getElementById('f-name');
+    const phoneEl = document.getElementById('f-phone');
+    const notesEl = document.getElementById('f-notes');
+    const errName = document.getElementById('err-name');
+    const errPhone = document.getElementById('err-phone');
+    let ok = true;
+    if(!nameEl.value.trim()){ errName.classList.add('show'); ok=false; } else errName.classList.remove('show');
+    const digits = phoneEl.value.replace(/\D/g,'');
+    if(digits.length < 8){ errPhone.classList.add('show'); ok=false; } else errPhone.classList.remove('show');
+    if(!ok) return;
+
+    const name = nameEl.value.trim();
+    const phone = phoneEl.value.trim();
+    const notes = notesEl.value.trim();
+
+    // Fire the WhatsApp notification to the branch right when the booking
+    // is confirmed. Not awaited — see the comment on the function above.
+    notifyBranchOnWhatsApp({
+      branchId: state.branch,
+      branchName: branchNames[state.branch],
+      day: state.day,
+      time: state.time,
+      patientName: name,
+      patientPhone: phone,
+      notes: notes,
+    });
+
+    setState({name, phone, notes, step:3});
+  });
+
+  const restart = document.querySelector('[data-action="restart"]');
+  if(restart) restart.addEventListener('click',()=> setState({
+    step:0, branch:null, day:null, time:null, name:'', phone:'', notes:''
+  }));
+}
+
+render(); // initial paint
+</script>
+</body>
+</html>
